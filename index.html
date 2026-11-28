@@ -149,6 +149,7 @@
 
     .btn-sm { padding: 6px 10px; font-size: 0.79rem; border-radius: 8px; }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-active-mode { background: var(--primary); border-color: var(--primary); color: #fff; }
     .btn-light { background: #ffffff; border-color: #ffffff; color: var(--primary); }
     .btn-outline-light { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.35); color: #fff; }
 
@@ -382,6 +383,10 @@
       background: #fcfbf9;
     }
 
+    .pdf-page-card.has-note {
+      border-left: 4px solid var(--accent);
+    }
+
     .pdf-page-header {
       display: flex;
       justify-content: space-between;
@@ -400,6 +405,11 @@
       background: #fff;
     }
 
+    .pdf-canvas-wrap.tap-highlight-mode {
+      cursor: crosshair;
+      outline: 2px solid var(--primary);
+    }
+
     .pdf-page-img {
       width: 100%;
       height: auto;
@@ -409,10 +419,10 @@
 
     .pdf-mark-band {
       position: absolute;
-      left: 4%;
-      right: 4%;
-      height: 7%;
-      opacity: 0.55;
+      left: 3%;
+      right: 3%;
+      height: 5.5%;
+      opacity: 0.52;
       border-radius: 4px;
       cursor: pointer;
     }
@@ -585,7 +595,7 @@
       <div class="card hero-card">
         <span class="badge-pill">Memoria Interna (IndexedDB)</span>
         <h2>Tu espacio de estudio listo en cualquier lugar</h2>
-        <p>Importa tus archivos EPUB o PDF, carga tus pasajes bíblicos a la memoria interna y toca cualquier cita del texto para verla o guardarla.</p>
+        <p>Importa tus archivos EPUB o PDF, carga tu Biblia en EPUB o JSON a la memoria interna y toca cualquier cita del texto para verla o guardarla.</p>
 
         <div class="btn-row">
           <label class="btn btn-light" for="fileInput">
@@ -593,10 +603,16 @@
           </label>
           <input id="fileInput" type="file" accept=".txt,.md,.html,.json,.epub,.pdf" multiple class="hidden" />
 
+          <select id="bibleImportLangSelect" aria-label="Idioma de la Biblia a cargar" style="max-width: 110px; background:#ffffff; color:#1b222c;">
+            <option value="es">ES</option>
+            <option value="de">DE</option>
+            <option value="en">EN</option>
+          </select>
+
           <label class="btn btn-outline-light" for="bibleFileInput">
-            Cargar Biblia a memoria (.json)
+            Cargar Biblia a memoria (.epub / .json)
           </label>
-          <input id="bibleFileInput" type="file" accept=".json" class="hidden" />
+          <input id="bibleFileInput" type="file" accept=".json,.epub" class="hidden" />
         </div>
 
         <div class="btn-row" style="margin-top: 12px;">
@@ -867,6 +883,7 @@
     let readerViewMode = "index";
     let selectedArticleStartIdx = null;
     let lightboxZoom = 100;
+    let activePdfTapPageIndex = null;
 
     function normalizeRefDigits(ref) {
       return String(ref || "")
@@ -981,14 +998,21 @@
     }
 
     async function saveBibleMapToDB(mapObj) {
-      Object.assign(bibleCache, mapObj);
+      for (const [k, v] of Object.entries(mapObj)) {
+        const prev = bibleCache[k] || { es: "", de: "", en: "" };
+        bibleCache[k] = {
+          es: v.es || prev.es || "",
+          de: v.de || prev.de || "",
+          en: v.en || prev.en || ""
+        };
+      }
       updateBibleCountLabel();
       try {
         const db = await openInternalDB();
         const tx = db.transaction(STORE_BIBLE, "readwrite");
         const store = tx.objectStore(STORE_BIBLE);
-        for (const [k, v] of Object.entries(mapObj)) {
-          store.put(v, k);
+        for (const k of Object.keys(mapObj)) {
+          store.put(bibleCache[k], k);
         }
       } catch (e) {
         console.warn("Error importando Biblia a IndexedDB:", e);
@@ -1000,6 +1024,63 @@
       if (!el) return;
       const count = Object.keys(bibleCache).length;
       el.textContent = `${count} ${count === 1 ? "pasaje guardado" : "pasajes guardados"} en memoria interna`;
+    }
+
+    async function parseBibleEpubToMap(file, lang) {
+      if (typeof JSZip === "undefined") {
+        throw new Error("JSZip no disponible");
+      }
+      const zip = await JSZip.loadAsync(await file.arrayBuffer());
+      const htmlFiles = Object.keys(zip.files)
+        .filter((f) => !zip.files[f].dir && /\.(xhtml|html|htm)$/i.test(f) && !/nav|toc|cover|title/i.test(f))
+        .sort();
+
+      const extracted = {};
+
+      for (const path of htmlFiles) {
+        const rawHtml = await zip.files[path].async("string");
+        const docXml = new DOMParser().parseFromString(rawHtml, "text/html");
+
+        const headingEl = docXml.querySelector("h1, h2, h3");
+        const bookAndChapter = headingEl ? headingEl.textContent.replace(/\s+/g, " ").trim() : "";
+
+        const bookMatch = bookAndChapter.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß.\s]+?)(?:\s+(\d+))?$/);
+        let bookName = bookMatch ? bookMatch[1].trim() : bookAndChapter;
+        let chapterNum = bookMatch && bookMatch[2] ? bookMatch[2] : "";
+
+        if (!bookName) {
+          const cleanFile = path.split("/").pop().replace(/\.(xhtml|html|htm)$/i, "");
+          bookName = cleanFile.replace(/[_-]+/g, " ").trim();
+        }
+
+        const blocks = Array.from(docXml.querySelectorAll("p, div.verse, span.verse, li"));
+        for (const el of blocks) {
+          if (el.tagName.toLowerCase() === "div" && el.querySelector("p")) continue;
+
+          const rawText = (el.textContent || "").replace(/\s+/g, " ").trim();
+          if (!rawText) continue;
+
+          const cvMatch = rawText.match(/^(\d+):(\d+)\s+(.*)$/);
+          const vMatch = !cvMatch ? rawText.match(/^(\d{1,3})\s+(.{3,})$/) : null;
+
+          if (cvMatch) {
+            chapterNum = cvMatch[1];
+            const verseNum = cvMatch[2];
+            const verseText = cvMatch[3].trim();
+            const refKey = `${bookName} ${chapterNum}:${verseNum}`.trim();
+            if (!extracted[refKey]) extracted[refKey] = { es: "", de: "", en: "" };
+            extracted[refKey][lang] = verseText;
+          } else if (vMatch && chapterNum) {
+            const verseNum = vMatch[1];
+            const verseText = vMatch[2].trim();
+            const refKey = `${bookName} ${chapterNum}:${verseNum}`.trim();
+            if (!extracted[refKey]) extracted[refKey] = { es: "", de: "", en: "" };
+            extracted[refKey][lang] = verseText;
+          }
+        }
+      }
+
+      return extracted;
     }
 
     function switchTab(tabId, btnEl) {
@@ -1130,10 +1211,16 @@
 
     function extractBibleRefsFromDoc(doc) {
       const textParts = [];
-      (doc.paragraphs || []).forEach((item) => {
-        if (typeof item === "string") textParts.push(item);
-        else if (item && item.text) textParts.push(item.text);
-      });
+      if (doc.type === "pdf" && Array.isArray(doc.pages)) {
+        doc.pages.forEach((pg) => {
+          if (pg && pg.pageText) textParts.push(pg.pageText);
+        });
+      } else {
+        (doc.paragraphs || []).forEach((item) => {
+          if (typeof item === "string") textParts.push(item);
+          else if (item && item.text) textParts.push(item.text);
+        });
+      }
       const joined = textParts.join(" ");
       const regex = new RegExp(REF_REGEX_SOURCE, "gi");
       const matches = joined.match(regex) || [];
@@ -1299,6 +1386,7 @@
 
     function openDoc(docId, targetIndex = null) {
       state.activeDocId = docId;
+      activePdfTapPageIndex = null;
       saveState();
       const doc = state.docs.find((d) => d.id === docId) || state.docs[0];
       const sections = getArticleSections(doc);
@@ -1356,13 +1444,42 @@
       lightboxZoom = 100;
     }
 
+    function togglePdfTapHighlightMode(pageIndex) {
+      activePdfTapPageIndex = activePdfTapPageIndex === pageIndex ? null : pageIndex;
+      renderStudy();
+    }
+
+    function handlePdfImageTap(pageIndex, ev) {
+      if (activePdfTapPageIndex !== pageIndex) return;
+      const wrap = ev.currentTarget;
+      const rect = wrap.getBoundingClientRect();
+      if (!rect.height) return;
+      const relY = Math.max(0, Math.min(0.94, (ev.clientY - rect.top) / rect.height));
+      const topPct = Math.round(relY * 100);
+
+      const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
+      if (!doc || doc.type !== "pdf") return;
+      doc.highlights = doc.highlights || {};
+      const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
+      const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
+      marks.push({
+        id: "pm-" + Date.now() + "-" + marks.length,
+        topPct,
+        color: state.highlightColor || "hl-yellow"
+      });
+      entry.pdfMarks = marks;
+      doc.highlights[pageIndex] = entry;
+      saveState();
+      renderStudy();
+    }
+
     function addPdfHighlightBand(pageIndex) {
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
       if (!doc || doc.type !== "pdf") return;
       doc.highlights = doc.highlights || {};
       const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
       const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
-      const nextTop = Math.min(86, 12 + marks.length * 11);
+      const nextTop = Math.min(88, 12 + marks.length * 10);
       marks.push({
         id: "pm-" + Date.now() + "-" + marks.length,
         topPct: nextTop,
@@ -1529,7 +1646,7 @@
       const input = document.getElementById("quickNoteText");
 
       const prefix = doc.type === "pdf" ? `Página ${blockIndex + 1}` : `Párrafo ${blockIndex + 1}`;
-      label.textContent = `Nota · ${prefix}`;
+      label.textContent = doc.type === "pdf" ? `Respuesta / Nota · ${prefix}` : `Nota · ${prefix}`;
       if (quoteText) {
         quoteEl.textContent = `“${quoteText}”`;
         quoteEl.classList.remove("hidden");
@@ -1626,7 +1743,7 @@
         document.getElementById("studyDocTitle").textContent = doc.title || "Documento";
         document.getElementById("studyDocMeta").textContent =
           doc.type === "pdf"
-            ? "PDF · Usa Ampliar + Zoom para acercar, o Marcar zona para subrayar la página"
+            ? "PDF · Usa + Nota para escribir respuestas, Tocar línea para subrayar donde pulses, o Zoom / Ampliar"
             : sections.length > 1 && readerViewMode === "index"
               ? "Elige un artículo para entrar directo"
               : "Toca una cita bíblica para verla al instante, o selecciona/toca un párrafo para subrayar o anotar";
@@ -1681,8 +1798,11 @@
 
         if (doc.type === "pdf" && Array.isArray(doc.pages)) {
           doc.pages.forEach((pg, idx) => {
+            const pageNotes = notesByBlock[idx] || [];
+            const isTapMode = activePdfTapPageIndex === idx;
+
             const card = document.createElement("div");
-            card.className = "pdf-page-card";
+            card.className = `pdf-page-card ${pageNotes.length ? "has-note" : ""}`.trim();
             card.dataset.blockIndex = idx;
 
             const headerDiv = document.createElement("div");
@@ -1690,16 +1810,19 @@
             headerDiv.innerHTML = `
               <strong>Página ${pg.pageNum || idx + 1}</strong>
               <div class="btn-row" style="margin-top:0;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="openQuickNoteForBlock(${idx}, '')">+ Nota</button>
+                <button type="button" class="btn btn-sm ${isTapMode ? "btn-active-mode" : ""}" onclick="togglePdfTapHighlightMode(${idx})">${isTapMode ? "Toca la página..." : "Tocar línea"}</button>
+                <button type="button" class="btn btn-sm" onclick="addPdfHighlightBand(${idx})">Subrayar franja</button>
                 ${pg.imageDataUrl ? `<button type="button" class="btn btn-sm" onclick="openLightbox('${pg.imageDataUrl}')">Zoom / Ampliar</button>` : ""}
-                <button type="button" class="btn btn-primary btn-sm" onclick="addPdfHighlightBand(${idx})">Subrayar zona</button>
-                <button type="button" class="btn btn-sm" onclick="clearPdfPageMarks(${idx})">Limpiar página</button>
+                <button type="button" class="btn btn-sm" onclick="clearPdfPageMarks(${idx})">Limpiar</button>
               </div>
             `;
             card.appendChild(headerDiv);
 
             if (pg.imageDataUrl) {
               const wrap = document.createElement("div");
-              wrap.className = "pdf-canvas-wrap";
+              wrap.className = `pdf-canvas-wrap ${isTapMode ? "tap-highlight-mode" : ""}`.trim();
+              wrap.onclick = (ev) => handlePdfImageTap(idx, ev);
 
               const img = document.createElement("img");
               img.src = pg.imageDataUrl;
@@ -1723,6 +1846,21 @@
 
               card.appendChild(wrap);
             }
+
+            if (pageNotes.length) {
+              const notesBox = document.createElement("div");
+              notesBox.style.marginTop = "8px";
+              pageNotes.forEach((nt) => {
+                const chip = document.createElement("div");
+                chip.className = "inline-note-chip";
+                chip.style.display = "block";
+                chip.style.marginTop = "4px";
+                chip.textContent = nt;
+                notesBox.appendChild(chip);
+              });
+              card.appendChild(notesBox);
+            }
+
             reader.appendChild(card);
           });
           return;
@@ -2043,6 +2181,33 @@
     document.getElementById("bibleFileInput").addEventListener("change", async (event) => {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
+      const selectedLang = document.getElementById("bibleImportLangSelect").value || "es";
+      const fileName = file.name.toLowerCase();
+
+      if (fileName.endsWith(".epub")) {
+        try {
+          document.getElementById("bibleCountLabel").textContent = "Procesando EPUB de la Biblia...";
+          const extracted = await parseBibleEpubToMap(file, selectedLang);
+          const count = Object.keys(extracted).length;
+          if (!count) {
+            updateBibleCountLabel();
+            alert("No se detectaron versículos numerados en este EPUB. Si quieres, podemos revisar su estructura interna.");
+            event.target.value = "";
+            return;
+          }
+          await saveBibleMapToDB(extracted);
+          renderBibleComparison();
+          if (activeTappedRef) syncTapVerseBox();
+          alert(`Se importaron ${count} pasajes desde el EPUB (${selectedLang.toUpperCase()}) a la memoria interna.`);
+        } catch (err) {
+          console.error("Error procesando EPUB bíblico:", err);
+          updateBibleCountLabel();
+          alert("No se pudo procesar el archivo EPUB de la Biblia.");
+        }
+        event.target.value = "";
+        return;
+      }
+
       const reader = new FileReader();
       reader.onload = async () => {
         try {
@@ -2051,7 +2216,11 @@
             const normalized = {};
             for (const [ref, val] of Object.entries(data)) {
               if (typeof val === "string") {
-                normalized[ref] = { es: val, de: "", en: "" };
+                normalized[ref] = {
+                  es: selectedLang === "es" ? val : "",
+                  de: selectedLang === "de" ? val : "",
+                  en: selectedLang === "en" ? val : ""
+                };
               } else if (val && typeof val === "object") {
                 normalized[ref] = {
                   es: val.es || "",
@@ -2174,7 +2343,14 @@
 
             for (let p = 1; p <= maxPages; p++) {
               const page = await pdf.getPage(p);
-              const viewport = page.getViewport({ scale: 1.1 });
+              const textContent = await page.getTextContent();
+              const pageText = (textContent.items || [])
+                .map((it) => it.str || "")
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .trim();
+
+              const viewport = page.getViewport({ scale: 1.25 });
               const canvas = document.createElement("canvas");
               const ctx = canvas.getContext("2d");
               canvas.width = viewport.width;
@@ -2183,7 +2359,8 @@
 
               pages.push({
                 pageNum: p,
-                imageDataUrl: canvas.toDataURL("image/jpeg", 0.7)
+                pageText,
+                imageDataUrl: canvas.toDataURL("image/jpeg", 0.72)
               });
             }
 
