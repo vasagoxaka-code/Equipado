@@ -408,12 +408,6 @@
       -webkit-touch-callout: none;
     }
 
-    .pdf-canvas-wrap.tap-highlight-mode {
-      cursor: crosshair;
-      outline: 2px solid var(--primary);
-      touch-action: none;
-    }
-
     .pdf-page-img {
       width: 100%;
       height: auto;
@@ -424,24 +418,19 @@
       -webkit-user-drag: none;
     }
 
-    .pdf-mark-band {
+    .pdf-draw-canvas {
       position: absolute;
-      left: 4%;
-      width: 92%;
-      height: 3.4%;
-      opacity: 0.48;
-      border-radius: 4px;
-      cursor: pointer;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
     }
 
-    .pdf-mark-band.col-left {
-      left: 4%;
-      width: 24%;
-    }
-
-    .pdf-mark-band.col-right {
-      left: 31%;
-      width: 65%;
+    .pdf-draw-canvas.drawing-active {
+      pointer-events: auto;
+      cursor: crosshair;
+      touch-action: none;
+      outline: 2px solid var(--primary);
     }
 
     .lightbox {
@@ -865,11 +854,11 @@
 
     const REF_REGEX_SOURCE = "\\b(?:1|2|3)?\\s?(?:Gén\\.?|Éx\\.?|Lev\\.?|Núm\\.?|Deut\\.?|Jos\\.?|Juec\\.?|Rut|Sam\\.?|Rey\\.?|Reyes|Crón\\.?|Esd\\.?|Neh\\.?|Est\\.?|Job|Sal\\.?|Salmo\\.?|Salmos\\.?|Prov\\.?|Ecl\\.?|Cant\\.?|Is\\.?|Jer\\.?|Lam\\.?|Ezeq\\.?|Dan\\.?|Os\\.?|Joel|Amós|Abd\\.?|Jon\\.?|Miq\\.?|Nah\\.?|Hab\\.?|Sof\\.?|Hag\\.?|Zac\\.?|Mal\\.?|Mat\\.?|Mar\\.?|Luc\\.?|Juan|Hech\\.?|Rom\\.?|Romanos|Cor\\.?|Gál\\.?|Ef\\.?|Filip\\.?|Col\\.?|Tes\\.?|Tim\\.?|Tito|Filem\\.?|Heb\\.?|Sant\\.?|Ped\\.?|Jud\\.?|Apoc\\.?)\\s*\\d+:\\d+(?:[-–,]\\s*\\d+)*";
 
-    const COLOR_HEX = {
-      "hl-yellow": "#fff199",
-      "hl-green": "#c9f2c7",
-      "hl-blue": "#cde7ff",
-      "hl-pink": "#ffd4e5"
+    const COLOR_RGBA = {
+      "hl-yellow": "rgba(255, 241, 153, 0.55)",
+      "hl-green": "rgba(201, 242, 199, 0.58)",
+      "hl-blue": "rgba(205, 231, 255, 0.58)",
+      "hl-pink": "rgba(255, 212, 229, 0.58)"
     };
 
     const defaultState = {
@@ -908,8 +897,8 @@
     let readerViewMode = "index";
     let selectedArticleStartIdx = null;
     let lightboxZoom = 100;
-    let activePdfTapPageIndex = null;
-    let pdfDragMark = null;
+    let activePdfDrawPageIndex = null;
+    let activeStrokePoints = null;
 
     function naturalCompare(a, b) {
       return String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
@@ -1512,8 +1501,8 @@
 
     function openDoc(docId, targetIndex = null) {
       state.activeDocId = docId;
-      activePdfTapPageIndex = null;
-      pdfDragMark = null;
+      activePdfDrawPageIndex = null;
+      activeStrokePoints = null;
       saveState();
       const doc = state.docs.find((d) => d.id === docId) || state.docs[0];
       const sections = getArticleSections(doc);
@@ -1571,81 +1560,93 @@
       lightboxZoom = 100;
     }
 
-    function togglePdfTapHighlightMode(pageIndex) {
-      activePdfTapPageIndex = activePdfTapPageIndex === pageIndex ? null : pageIndex;
-      pdfDragMark = null;
+    function togglePdfDrawMode(pageIndex) {
+      activePdfDrawPageIndex = activePdfDrawPageIndex === pageIndex ? null : pageIndex;
+      activeStrokePoints = null;
       renderStudy();
     }
 
-    function getPdfPointerCoords(wrap, clientX, clientY) {
-      const rect = wrap.getBoundingClientRect();
-      if (!rect.height || !rect.width) return null;
-      const relY = Math.max(0, Math.min(0.96, (clientY - rect.top) / rect.height));
-      const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      const col = relX < 0.3 ? "col-left" : "col-right";
-      return { topPct: Math.round(relY * 1000) / 10, col };
+    function renderPdfStrokesCanvas(canvas, strokes) {
+      if (!canvas) return;
+      const w = canvas.width || 600;
+      const h = canvas.height || 800;
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, w, h);
+
+      (strokes || []).forEach((st) => {
+        if (!Array.isArray(st.pts) || st.pts.length < 2) return;
+        ctx.save();
+        ctx.strokeStyle = COLOR_RGBA[st.color] || COLOR_RGBA["hl-yellow"];
+        ctx.lineWidth = Math.max(8, w * 0.022);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        st.pts.forEach((pt, i) => {
+          const px = pt.x * w;
+          const py = pt.y * h;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        ctx.restore();
+      });
     }
 
-    function handlePdfPointerDown(pageIndex, ev) {
-      if (activePdfTapPageIndex !== pageIndex) return;
+    function getCanvasRelPt(canvas, clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      return {
+        x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
+      };
+    }
+
+    function handlePdfCanvasDown(pageIndex, ev) {
+      if (activePdfDrawPageIndex !== pageIndex) return;
       ev.preventDefault();
-      const coords = getPdfPointerCoords(ev.currentTarget, ev.clientX, ev.clientY);
-      if (!coords) return;
+      const canvas = ev.currentTarget;
+      const pt = getCanvasRelPt(canvas, ev.clientX, ev.clientY);
+      if (!pt) return;
 
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
       if (!doc || doc.type !== "pdf") return;
       doc.highlights = doc.highlights || {};
-      const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
-      const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
-      const markId = "pm-" + Date.now() + "-" + marks.length;
-      const newMark = {
-        id: markId,
-        topPct: coords.topPct,
-        heightPct: 3.2,
-        col: coords.col,
-        color: state.highlightColor || "hl-yellow"
+      const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfStrokes: [] };
+      const strokes = Array.isArray(entry.pdfStrokes) ? entry.pdfStrokes : [];
+      const newStroke = {
+        id: "st-" + Date.now() + "-" + strokes.length,
+        color: state.highlightColor || "hl-yellow",
+        pts: [pt]
       };
-      marks.push(newMark);
-      entry.pdfMarks = marks;
+      strokes.push(newStroke);
+      entry.pdfStrokes = strokes;
       doc.highlights[pageIndex] = entry;
-      pdfDragMark = { pageIndex, markId, startTopPct: coords.topPct };
-      renderStudy();
+      activeStrokePoints = newStroke;
+      renderPdfStrokesCanvas(canvas, strokes);
     }
 
-    function handlePdfPointerMove(pageIndex, ev) {
-      if (!pdfDragMark || pdfDragMark.pageIndex !== pageIndex) return;
+    function handlePdfCanvasMove(pageIndex, ev) {
+      if (activePdfDrawPageIndex !== pageIndex || !activeStrokePoints) return;
       ev.preventDefault();
-      const coords = getPdfPointerCoords(ev.currentTarget, ev.clientX, ev.clientY);
-      if (!coords) return;
-
+      const canvas = ev.currentTarget;
+      const pt = getCanvasRelPt(canvas, ev.clientX, ev.clientY);
+      if (!pt) return;
+      activeStrokePoints.pts.push(pt);
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
-      const marks = doc?.highlights?.[pageIndex]?.pdfMarks;
-      if (!Array.isArray(marks)) return;
-      const target = marks.find((m) => m.id === pdfDragMark.markId);
-      if (!target) return;
-
-      const minY = Math.min(pdfDragMark.startTopPct, coords.topPct);
-      const maxY = Math.max(pdfDragMark.startTopPct, coords.topPct);
-      target.topPct = minY;
-      target.heightPct = Math.max(2.6, Math.min(45, maxY - minY + 2.6));
-
-      const bandEl = document.querySelector(`[data-pdf-mark-id="${pdfDragMark.markId}"]`);
-      if (bandEl) {
-        bandEl.style.top = `${target.topPct}%`;
-        bandEl.style.height = `${target.heightPct}%`;
-      }
+      renderPdfStrokesCanvas(canvas, doc?.highlights?.[pageIndex]?.pdfStrokes || []);
     }
 
-    function handlePdfPointerUp(pageIndex) {
-      if (!pdfDragMark || pdfDragMark.pageIndex !== pageIndex) return;
-      pdfDragMark = null;
+    function handlePdfCanvasUp(pageIndex) {
+      if (!activeStrokePoints) return;
+      activeStrokePoints = null;
       saveState();
     }
 
-    function removePdfHighlightBand(pageIndex, markId) {
+    function undoLastPdfStroke(pageIndex) {
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
-      if (!doc || !doc.highlights?.[pageIndex]?.pdfMarks) return;
-      doc.highlights[pageIndex].pdfMarks = doc.highlights[pageIndex].pdfMarks.filter((m) => m.id !== markId);
+      const strokes = doc?.highlights?.[pageIndex]?.pdfStrokes;
+      if (!Array.isArray(strokes) || !strokes.length) return;
+      strokes.pop();
       saveState();
       renderStudy();
     }
@@ -1653,6 +1654,7 @@
     function clearPdfPageMarks(pageIndex) {
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
       if (!doc || !doc.highlights?.[pageIndex]) return;
+      delete doc.highlights[pageIndex].pdfStrokes;
       delete doc.highlights[pageIndex].pdfMarks;
       saveState();
       renderStudy();
@@ -1894,7 +1896,7 @@
         document.getElementById("studyDocTitle").textContent = doc.title || "Documento";
         document.getElementById("studyDocMeta").textContent =
           doc.type === "pdf"
-            ? "PDF · Usa Subrayar para tocar o arrastrar sobre la línea, + Nota para anotar y Zoom para ampliar sin menús"
+            ? "PDF · Desplaza libremente; activa Trazo libre solo cuando quieras subrayar con el dedo, usa + Nota o Zoom"
             : sections.length > 1 && readerViewMode === "index"
               ? "Elige un libro o capítulo para entrar directo"
               : "Toca una cita bíblica para verla al instante, o selecciona/toca un párrafo para subrayar o anotar";
@@ -1950,7 +1952,8 @@
         if (doc.type === "pdf" && Array.isArray(doc.pages)) {
           doc.pages.forEach((pg, idx) => {
             const pageNotes = notesByBlock[idx] || [];
-            const isTapMode = activePdfTapPageIndex === idx;
+            const isDrawMode = activePdfDrawPageIndex === idx;
+            const strokes = Array.isArray(doc.highlights?.[idx]?.pdfStrokes) ? doc.highlights[idx].pdfStrokes : [];
 
             const card = document.createElement("div");
             card.className = `pdf-page-card ${pageNotes.length ? "has-note" : ""}`.trim();
@@ -1962,7 +1965,8 @@
               <strong>Página ${pg.pageNum || idx + 1}</strong>
               <div class="btn-row" style="margin-top:0;">
                 <button type="button" class="btn btn-primary btn-sm" onclick="openQuickNoteForBlock(${idx}, '')">+ Nota</button>
-                <button type="button" class="btn btn-sm ${isTapMode ? "btn-active-mode" : ""}" onclick="togglePdfTapHighlightMode(${idx})">${isTapMode ? "Listo (toca/arrastra)" : "Subrayar"}</button>
+                <button type="button" class="btn btn-sm ${isDrawMode ? "btn-active-mode" : ""}" onclick="togglePdfDrawMode(${idx})">${isDrawMode ? "Terminar trazo" : "Trazo libre"}</button>
+                ${strokes.length ? `<button type="button" class="btn btn-sm" onclick="undoLastPdfStroke(${idx})">Deshacer</button>` : ""}
                 ${pg.imageDataUrl ? `<button type="button" class="btn btn-sm" onclick="openLightbox('${pg.imageDataUrl}')">Zoom</button>` : ""}
                 <button type="button" class="btn btn-sm" onclick="clearPdfPageMarks(${idx})">Limpiar</button>
               </div>
@@ -1971,12 +1975,8 @@
 
             if (pg.imageDataUrl) {
               const wrap = document.createElement("div");
-              wrap.className = `pdf-canvas-wrap ${isTapMode ? "tap-highlight-mode" : ""}`.trim();
+              wrap.className = "pdf-canvas-wrap";
               wrap.setAttribute("oncontextmenu", "return false;");
-              wrap.onpointerdown = (ev) => handlePdfPointerDown(idx, ev);
-              wrap.onpointermove = (ev) => handlePdfPointerMove(idx, ev);
-              wrap.onpointerup = () => handlePdfPointerUp(idx);
-              wrap.onpointercancel = () => handlePdfPointerUp(idx);
 
               const img = document.createElement("img");
               img.src = pg.imageDataUrl;
@@ -1986,26 +1986,25 @@
               img.setAttribute("oncontextmenu", "return false;");
               wrap.appendChild(img);
 
-              const marks = Array.isArray(doc.highlights?.[idx]?.pdfMarks) ? doc.highlights[idx].pdfMarks : [];
-              marks.forEach((m) => {
-                const band = document.createElement("div");
-                band.className = `pdf-mark-band ${m.col || ""}`.trim();
-                band.dataset.pdfMarkId = m.id;
-                band.title = "Toca para quitar este subrayado";
-                band.style.top = `${m.topPct}%`;
-                band.style.height = `${m.heightPct || 3.2}%`;
-                band.style.backgroundColor = COLOR_HEX[m.color] || COLOR_HEX["hl-yellow"];
-                band.onpointerdown = (ev) => {
-                  ev.stopPropagation();
-                };
-                band.onclick = (ev) => {
-                  ev.stopPropagation();
-                  if (!isTapMode) removePdfHighlightBand(idx, m.id);
-                };
-                wrap.appendChild(band);
-              });
+              const drawCanvas = document.createElement("canvas");
+              drawCanvas.width = 900;
+              drawCanvas.height = 1270;
+              drawCanvas.className = `pdf-draw-canvas ${isDrawMode ? "drawing-active" : ""}`.trim();
+              drawCanvas.setAttribute("oncontextmenu", "return false;");
+              drawCanvas.onpointerdown = (ev) => handlePdfCanvasDown(idx, ev);
+              drawCanvas.onpointermove = (ev) => handlePdfCanvasMove(idx, ev);
+              drawCanvas.onpointerup = () => handlePdfCanvasUp(idx);
+              drawCanvas.onpointercancel = () => handlePdfCanvasUp(idx);
+              wrap.appendChild(drawCanvas);
+
+              img.onload = () => {
+                drawCanvas.width = img.naturalWidth || 900;
+                drawCanvas.height = img.naturalHeight || 1270;
+                renderPdfStrokesCanvas(drawCanvas, strokes);
+              };
 
               card.appendChild(wrap);
+              setTimeout(() => renderPdfStrokesCanvas(drawCanvas, strokes), 0);
             }
 
             if (pageNotes.length) {
@@ -2519,7 +2518,6 @@
               const rawItems = textContent.items || [];
               const pageWidth = page.getViewport({ scale: 1 }).width || 600;
 
-              // Ordena por columnas (izquierda y derecha) y de arriba a abajo
               const sortedItems = [...rawItems].sort((a, b) => {
                 const ax = a.transform?.[4] || 0;
                 const bx = b.transform?.[4] || 0;
