@@ -1026,6 +1026,56 @@
       el.textContent = `${count} ${count === 1 ? "pasaje guardado" : "pasajes guardados"} en memoria interna`;
     }
 
+    function storeVerseText(extracted, bookName, chapterNum, verseNum, text, lang) {
+      const cleanBook = String(bookName || "").replace(/\s+/g, " ").trim();
+      const cleanText = String(text || "").replace(/\s+/g, " ").trim();
+      if (!cleanBook || !chapterNum || !verseNum || !cleanText) return;
+      const refKey = `${cleanBook} ${Number(chapterNum)}:${Number(verseNum)}`;
+      if (!extracted[refKey]) extracted[refKey] = { es: "", de: "", en: "" };
+      extracted[refKey][lang] = extracted[refKey][lang]
+        ? `${extracted[refKey][lang]} ${cleanText}`.trim()
+        : cleanText;
+    }
+
+    function splitInlineVerses(segmentText, bookName, chapterNum, startVerseNum, extracted, lang) {
+      const text = String(segmentText || "").trim();
+      if (!text) return;
+
+      // Busca números de versículo seguidos de espacio y letra inicial del versículo
+      const markerRegex = /(?:^|\s)(\d{1,3})\s+([A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß“"¡¿(])/g;
+      const markers = [];
+      let m;
+      while ((m = markerRegex.exec(text)) !== null) {
+        const vNum = parseInt(m[1], 10);
+        if (vNum >= 1 && vNum <= 180) {
+          const fullMatchStart = m.index;
+          const textStart = m.index + m[0].length - m[2].length;
+          markers.push({ vNum, fullMatchStart, textStart });
+        }
+      }
+
+      if (!markers.length) {
+        if (startVerseNum) {
+          storeVerseText(extracted, bookName, chapterNum, startVerseNum, text, lang);
+        }
+        return;
+      }
+
+      const beforeFirst = text.slice(0, markers[0].fullMatchStart).trim();
+      if (beforeFirst && startVerseNum) {
+        storeVerseText(extracted, bookName, chapterNum, startVerseNum, beforeFirst, lang);
+      }
+
+      for (let i = 0; i < markers.length; i++) {
+        const cur = markers[i];
+        const nextStart = i + 1 < markers.length ? markers[i + 1].fullMatchStart : text.length;
+        const piece = text.slice(cur.textStart, nextStart).trim();
+        if (piece) {
+          storeVerseText(extracted, bookName, chapterNum, cur.vNum, piece, lang);
+        }
+      }
+    }
+
     async function parseBibleEpubToMap(file, lang) {
       if (typeof JSZip === "undefined") {
         throw new Error("JSZip no disponible");
@@ -1036,46 +1086,49 @@
         .sort();
 
       const extracted = {};
+      let currentBook = "";
+      let currentChapter = "";
 
       for (const path of htmlFiles) {
         const rawHtml = await zip.files[path].async("string");
         const docXml = new DOMParser().parseFromString(rawHtml, "text/html");
 
-        const headingEl = docXml.querySelector("h1, h2, h3");
-        const bookAndChapter = headingEl ? headingEl.textContent.replace(/\s+/g, " ").trim() : "";
-
-        const bookMatch = bookAndChapter.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß.\s]+?)(?:\s+(\d+))?$/);
-        let bookName = bookMatch ? bookMatch[1].trim() : bookAndChapter;
-        let chapterNum = bookMatch && bookMatch[2] ? bookMatch[2] : "";
-
-        if (!bookName) {
-          const cleanFile = path.split("/").pop().replace(/\.(xhtml|html|htm)$/i, "");
-          bookName = cleanFile.replace(/[_-]+/g, " ").trim();
-        }
-
-        const blocks = Array.from(docXml.querySelectorAll("p, div.verse, span.verse, li"));
+        const blocks = Array.from(docXml.querySelectorAll("h1, h2, h3, h4, p, div.verse, span.verse, li"));
         for (const el of blocks) {
           if (el.tagName.toLowerCase() === "div" && el.querySelector("p")) continue;
 
           const rawText = (el.textContent || "").replace(/\s+/g, " ").trim();
           if (!rawText) continue;
 
-          const cvMatch = rawText.match(/^(\d+):(\d+)\s+(.*)$/);
-          const vMatch = !cvMatch ? rawText.match(/^(\d{1,3})\s+(.{3,})$/) : null;
+          // Detecta encabezados de capítulo tipo "Génesis 10 : 1 - 32" o "1 Samuel 3:1-21" o "Apocalipsis 7:9"
+          const chapHeaderMatch = rawText.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß.\s]+?)\s+(\d{1,3})\s*:\s*\d+/);
+          if (chapHeaderMatch && rawText.length < 90) {
+            currentBook = chapHeaderMatch[1].replace(/\s+/g, " ").trim();
+            currentChapter = chapHeaderMatch[2];
+            continue;
+          }
 
-          if (cvMatch) {
-            chapterNum = cvMatch[1];
-            const verseNum = cvMatch[2];
-            const verseText = cvMatch[3].trim();
-            const refKey = `${bookName} ${chapterNum}:${verseNum}`.trim();
-            if (!extracted[refKey]) extracted[refKey] = { es: "", de: "", en: "" };
-            extracted[refKey][lang] = verseText;
-          } else if (vMatch && chapterNum) {
-            const verseNum = vMatch[1];
-            const verseText = vMatch[2].trim();
-            const refKey = `${bookName} ${chapterNum}:${verseNum}`.trim();
-            if (!extracted[refKey]) extracted[refKey] = { es: "", de: "", en: "" };
-            extracted[refKey][lang] = verseText;
+          // Si empieza por el número de capítulo seguido del versículo 1 (ej. "10 Esta es la historia...")
+          if (currentBook && currentChapter) {
+            const chapterStartRegex = new RegExp(`^${currentChapter}\\s+(.+)$`);
+            const chStartMatch = rawText.match(chapterStartRegex);
+            if (chStartMatch) {
+              splitInlineVerses(chStartMatch[1], currentBook, currentChapter, 1, extracted, lang);
+              continue;
+            }
+          }
+
+          // Si empieza por "Capítulo:Versículo" (ej. "11:6 ...")
+          const cvMatch = rawText.match(/^(\d{1,3}):(\d{1,3})\s+(.+)$/);
+          if (cvMatch && currentBook) {
+            currentChapter = cvMatch[1];
+            splitInlineVerses(cvMatch[3], currentBook, currentChapter, parseInt(cvMatch[2], 10), extracted, lang);
+            continue;
+          }
+
+          // Si contiene números de versículo en el párrafo (ej. "Después del Diluvio... 2 Los hijos...")
+          if (currentBook && currentChapter) {
+            splitInlineVerses(rawText, currentBook, currentChapter, null, extracted, lang);
           }
         }
       }
