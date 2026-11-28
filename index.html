@@ -861,6 +861,66 @@
       "hl-pink": "rgba(255, 212, 229, 0.58)"
     };
 
+    const BOOK_ALIASES = {
+      "gen": "Genesis", "gén": "Genesis", "genesis": "Genesis", "génesis": "Genesis",
+      "ex": "Exodus", "éx": "Exodus", "exodo": "Exodus", "éxodo": "Exodus",
+      "lev": "Leviticus", "levitico": "Leviticus", "levítico": "Leviticus",
+      "num": "Numbers", "núm": "Numbers", "numeros": "Numbers", "números": "Numbers",
+      "deut": "Deuteronomy", "deuteronomio": "Deuteronomy",
+      "jos": "Joshua", "josue": "Joshua", "josué": "Joshua",
+      "juec": "Judges", "jueces": "Judges",
+      "rut": "Ruth",
+      "1 sam": "1 Samuel", "2 sam": "2 Samuel",
+      "1 rey": "1 Kings", "2 rey": "2 Kings", "1 reyes": "1 Kings", "2 reyes": "2 Kings",
+      "1 cron": "1 Chronicles", "2 cron": "2 Chronicles", "1 crón": "1 Chronicles", "2 crón": "2 Chronicles",
+      "esd": "Ezra", "esdras": "Ezra",
+      "neh": "Nehemiah", "nehemias": "Nehemiah", "nehemías": "Nehemiah",
+      "est": "Esther", "ester": "Esther",
+      "job": "Job",
+      "sal": "Psalms", "salmo": "Psalms", "salmos": "Psalms",
+      "prov": "Proverbs", "proverbios": "Proverbs",
+      "ecl": "Ecclesiastes", "eclesiastes": "Ecclesiastes",
+      "cant": "Song of Solomon", "cantares": "Song of Solomon",
+      "is": "Isaiah", "isaias": "Isaiah", "isaías": "Isaiah",
+      "jer": "Jeremiah", "jeremias": "Jeremiah", "jeremías": "Jeremiah",
+      "lam": "Lamentations", "lamentaciones": "Lamentations",
+      "ezeq": "Ezekiel", "ezequiel": "Ezekiel",
+      "dan": "Daniel",
+      "os": "Hosea", "oseas": "Hosea",
+      "joel": "Joel",
+      "amos": "Amos", "amós": "Amos",
+      "abd": "Obadiah", "abdias": "Obadiah", "abdías": "Obadiah",
+      "jon": "Jonah", "jonas": "Jonah", "jonás": "Jonah",
+      "miq": "Micah", "miqueas": "Micah",
+      "nah": "Nahum", "nahum": "Nahum",
+      "hab": "Habakkuk", "habacuc": "Habakkuk",
+      "sof": "Zephaniah", "sofonias": "Zephaniah", "sofonías": "Zephaniah",
+      "hag": "Haggai", "hageo": "Haggai",
+      "zac": "Zechariah", "zacarias": "Zechariah", "zacarías": "Zechariah",
+      "mal": "Malachi", "malaquias": "Malachi", "malaquías": "Malachi",
+      "mat": "Matthew", "mateo": "Matthew",
+      "mar": "Mark", "marcos": "Mark",
+      "luc": "Luke", "lucas": "Luke",
+      "juan": "John",
+      "hech": "Acts", "hechos": "Acts",
+      "rom": "Romans", "romanos": "Romans",
+      "1 cor": "1 Corinthians", "2 cor": "2 Corinthians",
+      "gal": "Galatians", "gál": "Galatians", "galatas": "Galatians", "gálatas": "Galatians",
+      "ef": "Ephesians", "efesios": "Ephesians",
+      "filip": "Philippians", "filipenses": "Philippians",
+      "col": "Colossians", "colosenses": "Colossians",
+      "1 tes": "1 Thessalonians", "2 tes": "2 Thessalonians",
+      "1 tim": "1 Timothy", "2 tim": "2 Timothy",
+      "tito": "Titus",
+      "filem": "Philemon", "filemon": "Philemon", "filemón": "Philemon",
+      "heb": "Hebrews", "hebreos": "Hebrews",
+      "sant": "James", "santiago": "James",
+      "1 ped": "1 Peter", "2 ped": "2 Peter",
+      "1 juan": "1 John", "2 juan": "2 John", "3 juan": "3 John",
+      "jud": "Jude", "judas": "Jude",
+      "apoc": "Revelation", "apocalipsis": "Revelation"
+    };
+
     const defaultState = {
       activeDocId: "doc-welcome",
       highlightColor: "hl-yellow",
@@ -954,28 +1014,99 @@
       return htmlCandidates.sort(naturalCompare);
     }
 
+    function parseBibleReference(ref) {
+      const clean = String(ref || "").replace(/\s+/g, " ").trim();
+      const m = clean.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß]+)\.?\s*(\d+:\d+(?:[-–,]\s*\d+)*)$/i);
+      if (!m) return { raw: clean, bookKey: "", chapVerse: "", englishQuery: clean };
+      const bookKey = m[1].toLowerCase().replace(/\.+$/, "").replace(/\s+/g, " ").trim();
+      const chapVerse = m[2].replace(/\s+/g, "");
+      const mappedBook = BOOK_ALIASES[bookKey] || m[1].replace(/\.+$/, "").trim();
+      return {
+        raw: clean,
+        bookKey,
+        chapVerse,
+        englishQuery: `${mappedBook} ${chapVerse}`
+      };
+    }
+
     function normalizeRefDigits(ref) {
-      return String(ref || "")
+      const parsed = parseBibleReference(ref);
+      const base = parsed.englishQuery || String(ref || "");
+      return base
         .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
         .replace(/\./g, "")
         .replace(/\s+/g, " ")
         .trim();
     }
 
     function findFlexibleBibleEntry(refKey) {
+      if (!refKey) return null;
       if (bibleCache[refKey]) return bibleCache[refKey];
+
       const normTarget = normalizeRefDigits(refKey);
-      const chapVerseMatch = normTarget.match(/(\d+:\d+)/);
-      const chapVerse = chapVerseMatch ? chapVerseMatch[1] : "";
+      const parsedTarget = parseBibleReference(refKey);
 
       for (const [k, v] of Object.entries(bibleCache)) {
         if (!v) continue;
         if (normalizeRefDigits(k) === normTarget) return v;
-        if (chapVerse && k.includes(chapVerse) && normalizeRefDigits(k).slice(0, 3) === normTarget.slice(0, 3)) {
+        const parsedK = parseBibleReference(k);
+        if (
+          parsedTarget.chapVerse &&
+          parsedK.chapVerse === parsedTarget.chapVerse &&
+          normalizeRefDigits(parsedK.bookKey) === normalizeRefDigits(parsedTarget.bookKey)
+        ) {
           return v;
         }
       }
       return null;
+    }
+
+    async function fetchBiblePassageOnline() {
+      const rawRef = (document.getElementById("bibleRefInput").value || activeTappedRef || "").trim();
+      const statusEl = document.getElementById("bibleFetchStatus");
+      const tapStatus = document.getElementById("tapVerseStatus");
+      if (!rawRef) return;
+
+      const parsed = parseBibleReference(rawRef);
+      const queryRef = parsed.englishQuery || rawRef;
+
+      if (statusEl) statusEl.textContent = `Buscando ${rawRef}...`;
+      if (tapStatus) tapStatus.textContent = `Buscando ${rawRef}...`;
+      const encoded = encodeURIComponent(queryRef);
+
+      try {
+        const [esRes, enRes] = await Promise.all([
+          fetch(`https://bible-api.com/${encoded}?translation=rvr1960`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(`https://bible-api.com/${encoded}?translation=web`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        ]);
+
+        const esText = esRes?.text ? esRes.text.trim() : "";
+        const enText = enRes?.text ? enRes.text.trim() : "";
+
+        if (esText || enText) {
+          const current = findFlexibleBibleEntry(rawRef) || { es: "", de: "", en: "" };
+          const updated = {
+            es: esText || current.es || document.getElementById("bibleTextEs").value,
+            de: current.de || document.getElementById("bibleTextDe").value,
+            en: enText || current.en || document.getElementById("bibleTextEn").value
+          };
+          await saveBiblePassageToDB(rawRef, updated);
+          renderBibleComparison();
+          if (activeTappedRef === rawRef) syncTapVerseBox();
+          if (statusEl) statusEl.textContent = "Guardado en memoria interna.";
+          if (tapStatus) tapStatus.textContent = "Guardado en memoria interna.";
+        } else {
+          const msg = "No se encontró automáticamente. Pégalo aquí y quedará guardado para siempre.";
+          if (statusEl) statusEl.textContent = msg;
+          if (tapStatus) tapStatus.textContent = msg;
+        }
+      } catch (e) {
+        const msg = "Sin conexión o sin respuesta. Pégalo aquí y quedará guardado.";
+        if (statusEl) statusEl.textContent = msg;
+        if (tapStatus) tapStatus.textContent = msg;
+      }
     }
 
     function openInternalDB() {
@@ -1392,49 +1523,6 @@
         en: document.getElementById("bibleTextEn").value
       });
       if (activeTappedRef === key) syncTapVerseBox();
-    }
-
-    async function fetchBiblePassageOnline() {
-      const rawRef = (document.getElementById("bibleRefInput").value || "").trim();
-      const statusEl = document.getElementById("bibleFetchStatus");
-      const tapStatus = document.getElementById("tapVerseStatus");
-      if (!rawRef) return;
-
-      if (statusEl) statusEl.textContent = "Consultando referencia...";
-      if (tapStatus) tapStatus.textContent = "Consultando referencia...";
-      const encoded = encodeURIComponent(rawRef);
-
-      try {
-        const [esRes, enRes] = await Promise.all([
-          fetch(`https://bible-api.com/${encoded}?translation=rvr1960`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(`https://bible-api.com/${encoded}?translation=web`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
-        ]);
-
-        const esText = esRes?.text ? esRes.text.trim() : "";
-        const enText = enRes?.text ? enRes.text.trim() : "";
-
-        if (esText || enText) {
-          const current = findFlexibleBibleEntry(rawRef) || { es: "", de: "", en: "" };
-          const updated = {
-            es: esText || current.es || document.getElementById("bibleTextEs").value,
-            de: current.de || document.getElementById("bibleTextDe").value,
-            en: enText || current.en || document.getElementById("bibleTextEn").value
-          };
-          await saveBiblePassageToDB(rawRef, updated);
-          renderBibleComparison();
-          if (activeTappedRef === rawRef) syncTapVerseBox();
-          if (statusEl) statusEl.textContent = "Guardado en memoria interna.";
-          if (tapStatus) tapStatus.textContent = "Guardado en memoria interna.";
-        } else {
-          const msg = "No encontrado automáticamente. Pégalo o escríbelo y quedará guardado.";
-          if (statusEl) statusEl.textContent = msg;
-          if (tapStatus) tapStatus.textContent = msg;
-        }
-      } catch (e) {
-        const msg = "Sin conexión o sin respuesta. Pégalo o escríbelo y quedará guardado.";
-        if (statusEl) statusEl.textContent = msg;
-        if (tapStatus) tapStatus.textContent = msg;
-      }
     }
 
     function sendBiblePassageToNotes() {
