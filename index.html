@@ -403,11 +403,15 @@
       overflow: hidden;
       border: 1px solid var(--border);
       background: #fff;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     .pdf-canvas-wrap.tap-highlight-mode {
       cursor: crosshair;
       outline: 2px solid var(--primary);
+      touch-action: none;
     }
 
     .pdf-page-img {
@@ -415,16 +419,29 @@
       height: auto;
       display: block;
       user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-user-drag: none;
     }
 
     .pdf-mark-band {
       position: absolute;
-      left: 3%;
-      right: 3%;
-      height: 5.5%;
-      opacity: 0.52;
+      left: 4%;
+      width: 92%;
+      height: 3.4%;
+      opacity: 0.48;
       border-radius: 4px;
       cursor: pointer;
+    }
+
+    .pdf-mark-band.col-left {
+      left: 4%;
+      width: 24%;
+    }
+
+    .pdf-mark-band.col-right {
+      left: 31%;
+      width: 65%;
     }
 
     .lightbox {
@@ -438,6 +455,9 @@
       justify-content: space-between;
       padding: 16px;
       gap: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     .lightbox-scroll {
@@ -447,6 +467,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      -webkit-touch-callout: none;
     }
 
     .lightbox img {
@@ -456,6 +477,10 @@
       border-radius: 10px;
       background: #fff;
       transition: width 0.15s ease;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-user-drag: none;
     }
 
     .hl-yellow { background: var(--hl-yellow); border-radius: 3px; padding: 1px 2px; }
@@ -790,7 +815,7 @@
     </section>
   </main>
 
-  <div id="imageLightbox" class="lightbox hidden" onclick="closeLightbox()">
+  <div id="imageLightbox" class="lightbox hidden" onclick="closeLightbox()" oncontextmenu="return false;">
     <div class="btn-row" style="margin-top:0;" onclick="event.stopPropagation()">
       <button type="button" class="btn btn-light btn-sm" onclick="adjustLightboxZoom(-25)">Zoom -</button>
       <span id="lightboxZoomLabel" class="badge-pill">100%</span>
@@ -798,7 +823,7 @@
       <button type="button" class="btn btn-light btn-sm" onclick="resetLightboxZoom()">100%</button>
     </div>
     <div class="lightbox-scroll" onclick="event.stopPropagation()">
-      <img id="lightboxImg" src="" alt="Imagen ampliada" />
+      <img id="lightboxImg" src="" alt="Imagen ampliada" oncontextmenu="return false;" draggable="false" />
     </div>
     <button type="button" class="btn btn-light" onclick="closeLightbox()">Cerrar imagen</button>
   </div>
@@ -884,6 +909,7 @@
     let selectedArticleStartIdx = null;
     let lightboxZoom = 100;
     let activePdfTapPageIndex = null;
+    let pdfDragMark = null;
 
     function naturalCompare(a, b) {
       return String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
@@ -1487,6 +1513,7 @@
     function openDoc(docId, targetIndex = null) {
       state.activeDocId = docId;
       activePdfTapPageIndex = null;
+      pdfDragMark = null;
       saveState();
       const doc = state.docs.find((d) => d.id === docId) || state.docs[0];
       const sections = getArticleSections(doc);
@@ -1546,49 +1573,73 @@
 
     function togglePdfTapHighlightMode(pageIndex) {
       activePdfTapPageIndex = activePdfTapPageIndex === pageIndex ? null : pageIndex;
+      pdfDragMark = null;
       renderStudy();
     }
 
-    function handlePdfImageTap(pageIndex, ev) {
-      if (activePdfTapPageIndex !== pageIndex) return;
-      const wrap = ev.currentTarget;
+    function getPdfPointerCoords(wrap, clientX, clientY) {
       const rect = wrap.getBoundingClientRect();
-      if (!rect.height) return;
-      const relY = Math.max(0, Math.min(0.94, (ev.clientY - rect.top) / rect.height));
-      const topPct = Math.round(relY * 100);
+      if (!rect.height || !rect.width) return null;
+      const relY = Math.max(0, Math.min(0.96, (clientY - rect.top) / rect.height));
+      const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const col = relX < 0.3 ? "col-left" : "col-right";
+      return { topPct: Math.round(relY * 1000) / 10, col };
+    }
+
+    function handlePdfPointerDown(pageIndex, ev) {
+      if (activePdfTapPageIndex !== pageIndex) return;
+      ev.preventDefault();
+      const coords = getPdfPointerCoords(ev.currentTarget, ev.clientX, ev.clientY);
+      if (!coords) return;
 
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
       if (!doc || doc.type !== "pdf") return;
       doc.highlights = doc.highlights || {};
       const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
       const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
-      marks.push({
-        id: "pm-" + Date.now() + "-" + marks.length,
-        topPct,
+      const markId = "pm-" + Date.now() + "-" + marks.length;
+      const newMark = {
+        id: markId,
+        topPct: coords.topPct,
+        heightPct: 3.2,
+        col: coords.col,
         color: state.highlightColor || "hl-yellow"
-      });
+      };
+      marks.push(newMark);
       entry.pdfMarks = marks;
       doc.highlights[pageIndex] = entry;
-      saveState();
+      pdfDragMark = { pageIndex, markId, startTopPct: coords.topPct };
       renderStudy();
     }
 
-    function addPdfHighlightBand(pageIndex) {
+    function handlePdfPointerMove(pageIndex, ev) {
+      if (!pdfDragMark || pdfDragMark.pageIndex !== pageIndex) return;
+      ev.preventDefault();
+      const coords = getPdfPointerCoords(ev.currentTarget, ev.clientX, ev.clientY);
+      if (!coords) return;
+
       const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
-      if (!doc || doc.type !== "pdf") return;
-      doc.highlights = doc.highlights || {};
-      const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
-      const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
-      const nextTop = Math.min(88, 12 + marks.length * 10);
-      marks.push({
-        id: "pm-" + Date.now() + "-" + marks.length,
-        topPct: nextTop,
-        color: state.highlightColor || "hl-yellow"
-      });
-      entry.pdfMarks = marks;
-      doc.highlights[pageIndex] = entry;
+      const marks = doc?.highlights?.[pageIndex]?.pdfMarks;
+      if (!Array.isArray(marks)) return;
+      const target = marks.find((m) => m.id === pdfDragMark.markId);
+      if (!target) return;
+
+      const minY = Math.min(pdfDragMark.startTopPct, coords.topPct);
+      const maxY = Math.max(pdfDragMark.startTopPct, coords.topPct);
+      target.topPct = minY;
+      target.heightPct = Math.max(2.6, Math.min(45, maxY - minY + 2.6));
+
+      const bandEl = document.querySelector(`[data-pdf-mark-id="${pdfDragMark.markId}"]`);
+      if (bandEl) {
+        bandEl.style.top = `${target.topPct}%`;
+        bandEl.style.height = `${target.heightPct}%`;
+      }
+    }
+
+    function handlePdfPointerUp(pageIndex) {
+      if (!pdfDragMark || pdfDragMark.pageIndex !== pageIndex) return;
+      pdfDragMark = null;
       saveState();
-      renderStudy();
     }
 
     function removePdfHighlightBand(pageIndex, markId) {
@@ -1843,7 +1894,7 @@
         document.getElementById("studyDocTitle").textContent = doc.title || "Documento";
         document.getElementById("studyDocMeta").textContent =
           doc.type === "pdf"
-            ? "PDF · Usa + Nota para escribir respuestas, Tocar línea para subrayar donde pulses, o Zoom / Ampliar"
+            ? "PDF · Usa Subrayar para tocar o arrastrar sobre la línea, + Nota para anotar y Zoom para ampliar sin menús"
             : sections.length > 1 && readerViewMode === "index"
               ? "Elige un libro o capítulo para entrar directo"
               : "Toca una cita bíblica para verla al instante, o selecciona/toca un párrafo para subrayar o anotar";
@@ -1911,9 +1962,8 @@
               <strong>Página ${pg.pageNum || idx + 1}</strong>
               <div class="btn-row" style="margin-top:0;">
                 <button type="button" class="btn btn-primary btn-sm" onclick="openQuickNoteForBlock(${idx}, '')">+ Nota</button>
-                <button type="button" class="btn btn-sm ${isTapMode ? "btn-active-mode" : ""}" onclick="togglePdfTapHighlightMode(${idx})">${isTapMode ? "Toca la página..." : "Tocar línea"}</button>
-                <button type="button" class="btn btn-sm" onclick="addPdfHighlightBand(${idx})">Subrayar franja</button>
-                ${pg.imageDataUrl ? `<button type="button" class="btn btn-sm" onclick="openLightbox('${pg.imageDataUrl}')">Zoom / Ampliar</button>` : ""}
+                <button type="button" class="btn btn-sm ${isTapMode ? "btn-active-mode" : ""}" onclick="togglePdfTapHighlightMode(${idx})">${isTapMode ? "Listo (toca/arrastra)" : "Subrayar"}</button>
+                ${pg.imageDataUrl ? `<button type="button" class="btn btn-sm" onclick="openLightbox('${pg.imageDataUrl}')">Zoom</button>` : ""}
                 <button type="button" class="btn btn-sm" onclick="clearPdfPageMarks(${idx})">Limpiar</button>
               </div>
             `;
@@ -1922,24 +1972,35 @@
             if (pg.imageDataUrl) {
               const wrap = document.createElement("div");
               wrap.className = `pdf-canvas-wrap ${isTapMode ? "tap-highlight-mode" : ""}`.trim();
-              wrap.onclick = (ev) => handlePdfImageTap(idx, ev);
+              wrap.setAttribute("oncontextmenu", "return false;");
+              wrap.onpointerdown = (ev) => handlePdfPointerDown(idx, ev);
+              wrap.onpointermove = (ev) => handlePdfPointerMove(idx, ev);
+              wrap.onpointerup = () => handlePdfPointerUp(idx);
+              wrap.onpointercancel = () => handlePdfPointerUp(idx);
 
               const img = document.createElement("img");
               img.src = pg.imageDataUrl;
               img.alt = `Página ${pg.pageNum || idx + 1}`;
               img.className = "pdf-page-img";
+              img.draggable = false;
+              img.setAttribute("oncontextmenu", "return false;");
               wrap.appendChild(img);
 
               const marks = Array.isArray(doc.highlights?.[idx]?.pdfMarks) ? doc.highlights[idx].pdfMarks : [];
               marks.forEach((m) => {
                 const band = document.createElement("div");
-                band.className = "pdf-mark-band";
+                band.className = `pdf-mark-band ${m.col || ""}`.trim();
+                band.dataset.pdfMarkId = m.id;
                 band.title = "Toca para quitar este subrayado";
                 band.style.top = `${m.topPct}%`;
+                band.style.height = `${m.heightPct || 3.2}%`;
                 band.style.backgroundColor = COLOR_HEX[m.color] || COLOR_HEX["hl-yellow"];
+                band.onpointerdown = (ev) => {
+                  ev.stopPropagation();
+                };
                 band.onclick = (ev) => {
                   ev.stopPropagation();
-                  removePdfHighlightBand(idx, m.id);
+                  if (!isTapMode) removePdfHighlightBand(idx, m.id);
                 };
                 wrap.appendChild(band);
               });
@@ -2455,13 +2516,29 @@
             for (let p = 1; p <= maxPages; p++) {
               const page = await pdf.getPage(p);
               const textContent = await page.getTextContent();
-              const pageText = (textContent.items || [])
+              const rawItems = textContent.items || [];
+              const pageWidth = page.getViewport({ scale: 1 }).width || 600;
+
+              // Ordena por columnas (izquierda y derecha) y de arriba a abajo
+              const sortedItems = [...rawItems].sort((a, b) => {
+                const ax = a.transform?.[4] || 0;
+                const bx = b.transform?.[4] || 0;
+                const ay = a.transform?.[5] || 0;
+                const by = b.transform?.[5] || 0;
+                const aCol = ax > pageWidth * 0.48 ? 1 : 0;
+                const bCol = bx > pageWidth * 0.48 ? 1 : 0;
+                if (aCol !== bCol) return aCol - bCol;
+                if (Math.abs(by - ay) > 6) return by - ay;
+                return ax - bx;
+              });
+
+              const pageText = sortedItems
                 .map((it) => it.str || "")
                 .join(" ")
                 .replace(/\s+/g, " ")
                 .trim();
 
-              const viewport = page.getViewport({ scale: 1.25 });
+              const viewport = page.getViewport({ scale: 1.35 });
               const canvas = document.createElement("canvas");
               const ctx = canvas.getContext("2d");
               canvas.width = viewport.width;
@@ -2471,7 +2548,7 @@
               pages.push({
                 pageNum: p,
                 pageText,
-                imageDataUrl: canvas.toDataURL("image/jpeg", 0.72)
+                imageDataUrl: canvas.toDataURL("image/jpeg", 0.75)
               });
             }
 
