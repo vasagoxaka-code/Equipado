@@ -678,14 +678,14 @@
 
             <div id="articleIndexSection" class="hidden" style="margin-top:12px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                <strong>Artículos y secciones</strong>
+                <strong>Libros, capítulos y secciones</strong>
                 <button type="button" class="btn btn-sm" onclick="showFullDocumentMode()">Ver todo seguido</button>
               </div>
               <div id="articleIndexList" class="article-index-list"></div>
             </div>
 
             <div id="singleArticleBar" class="btn-row hidden" style="margin-top:12px; justify-content:space-between;">
-              <button type="button" class="btn btn-sm" onclick="backToArticleIndex()">← Índice de artículos</button>
+              <button type="button" class="btn btn-sm" onclick="backToArticleIndex()">← Índice de libros y capítulos</button>
               <button type="button" class="btn btn-sm" onclick="showFullDocumentMode()">Ver todo el número</button>
             </div>
 
@@ -732,7 +732,7 @@
           <hr style="border:none; border-top:1px solid var(--border); margin:12px 0;" />
 
           <div style="display:flex; gap:6px; align-items:center;">
-            <input type="text" id="bibleRefInput" placeholder="Ej. Gén. 11:6-9 o Apoc. 7:9, 10, 14" oninput="renderBibleComparison()" />
+            <input type="text" id="bibleRefInput" placeholder="Ej. Gén. 1:1 o Gén. 11:6-9" oninput="renderBibleComparison()" />
             <button type="button" class="btn btn-sm" onclick="fetchBiblePassageOnline()">Buscar web</button>
           </div>
           <div id="bibleFetchStatus" class="muted" style="margin-top:5px;"></div>
@@ -884,6 +884,60 @@
     let selectedArticleStartIdx = null;
     let lightboxZoom = 100;
     let activePdfTapPageIndex = null;
+
+    function naturalCompare(a, b) {
+      return String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    function detectBibleHeaderLine(text) {
+      const clean = String(text || "").replace(/\s+/g, " ").trim();
+      if (!clean || clean.length > 90) return "";
+      const m = clean.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß.\s]+?)\s+(\d{1,3})\s*:\s*\d+(?:\s*[-–]\s*\d+)?$/);
+      if (m) {
+        return `${m[1].replace(/\s+/g, " ").trim()} ${m[2]}:${clean.split(":")[1].trim()}`;
+      }
+      return "";
+    }
+
+    async function getOrderedEpubHtmlFiles(zip) {
+      const allFiles = Object.keys(zip.files).filter((f) => !zip.files[f].dir);
+      const htmlCandidates = allFiles.filter((f) => /\.(xhtml|html|htm)$/i.test(f) && !/nav|toc|cover|title/i.test(f));
+
+      const opfPath = allFiles.find((f) => /\.opf$/i.test(f));
+      if (opfPath) {
+        try {
+          const opfXml = await zip.files[opfPath].async("string");
+          const parser = new DOMParser();
+          const xmlDoc = parser.parseFromString(opfXml, "application/xml");
+          const manifestMap = {};
+          xmlDoc.querySelectorAll("manifest > item, item").forEach((it) => {
+            const id = it.getAttribute("id");
+            const href = it.getAttribute("href");
+            if (id && href) manifestMap[id] = resolveZipPath(opfPath, href);
+          });
+
+          const spinePaths = [];
+          xmlDoc.querySelectorAll("spine > itemref, itemref").forEach((ref) => {
+            const idref = ref.getAttribute("idref");
+            const fullPath = idref && manifestMap[idref] ? manifestMap[idref] : "";
+            if (fullPath && /\.(xhtml|html|htm)$/i.test(fullPath) && !/nav|toc|cover|title/i.test(fullPath)) {
+              const matchedKey = htmlCandidates.find((c) => c.toLowerCase() === fullPath.toLowerCase()) || fullPath;
+              if (zip.files[matchedKey] && !spinePaths.includes(matchedKey)) {
+                spinePaths.push(matchedKey);
+              }
+            }
+          });
+
+          if (spinePaths.length > 0) {
+            return spinePaths;
+          }
+        } catch (e) {
+          console.warn("No se pudo leer spine del OPF:", e);
+        }
+      }
+
+      return htmlCandidates.sort(naturalCompare);
+    }
 
     function normalizeRefDigits(ref) {
       return String(ref || "")
@@ -1041,7 +1095,6 @@
       const text = String(segmentText || "").trim();
       if (!text) return;
 
-      // Busca números de versículo seguidos de espacio y letra inicial del versículo
       const markerRegex = /(?:^|\s)(\d{1,3})\s+([A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß“"¡¿(])/g;
       const markers = [];
       let m;
@@ -1081,9 +1134,7 @@
         throw new Error("JSZip no disponible");
       }
       const zip = await JSZip.loadAsync(await file.arrayBuffer());
-      const htmlFiles = Object.keys(zip.files)
-        .filter((f) => !zip.files[f].dir && /\.(xhtml|html|htm)$/i.test(f) && !/nav|toc|cover|title/i.test(f))
-        .sort();
+      const htmlFiles = await getOrderedEpubHtmlFiles(zip);
 
       const extracted = {};
       let currentBook = "";
@@ -1100,7 +1151,6 @@
           const rawText = (el.textContent || "").replace(/\s+/g, " ").trim();
           if (!rawText) continue;
 
-          // Detecta encabezados de capítulo tipo "Génesis 10 : 1 - 32" o "1 Samuel 3:1-21" o "Apocalipsis 7:9"
           const chapHeaderMatch = rawText.match(/^((?:[1-3]\s*)?[A-Za-zÁÉÍÓÚÜÑÄÖÜäöüß.\s]+?)\s+(\d{1,3})\s*:\s*\d+/);
           if (chapHeaderMatch && rawText.length < 90) {
             currentBook = chapHeaderMatch[1].replace(/\s+/g, " ").trim();
@@ -1108,7 +1158,6 @@
             continue;
           }
 
-          // Si empieza por el número de capítulo seguido del versículo 1 (ej. "10 Esta es la historia...")
           if (currentBook && currentChapter) {
             const chapterStartRegex = new RegExp(`^${currentChapter}\\s+(.+)$`);
             const chStartMatch = rawText.match(chapterStartRegex);
@@ -1118,7 +1167,6 @@
             }
           }
 
-          // Si empieza por "Capítulo:Versículo" (ej. "11:6 ...")
           const cvMatch = rawText.match(/^(\d{1,3}):(\d{1,3})\s+(.+)$/);
           if (cvMatch && currentBook) {
             currentChapter = cvMatch[1];
@@ -1126,7 +1174,6 @@
             continue;
           }
 
-          // Si contiene números de versículo en el párrafo (ej. "Después del Diluvio... 2 Los hijos...")
           if (currentBook && currentChapter) {
             splitInlineVerses(rawText, currentBook, currentChapter, null, extracted, lang);
           }
@@ -1409,7 +1456,7 @@
           doc.type === "pdf"
             ? `${doc.pages?.length || 0} páginas`
             : sections.length > 1
-              ? `${sections.length} artículos`
+              ? `${sections.length} secciones / capítulos`
               : `${doc.paragraphs?.length || 0} bloques`;
         const row = document.createElement("div");
         row.className = "doc-item";
@@ -1798,7 +1845,7 @@
           doc.type === "pdf"
             ? "PDF · Usa + Nota para escribir respuestas, Tocar línea para subrayar donde pulses, o Zoom / Ampliar"
             : sections.length > 1 && readerViewMode === "index"
-              ? "Elige un artículo para entrar directo"
+              ? "Elige un libro o capítulo para entrar directo"
               : "Toca una cita bíblica para verla al instante, o selecciona/toca un párrafo para subrayar o anotar";
 
         renderDetectedRefs(doc);
@@ -1818,7 +1865,7 @@
 
             const thumbHtml = sec.thumb
               ? `<img class="article-thumb" src="${sec.thumb}" alt="" />`
-              : `<div class="article-thumb-placeholder">ART. ${idx + 1}</div>`;
+              : `<div class="article-thumb-placeholder">${idx + 1}</div>`;
 
             btn.innerHTML = `
               ${thumbHtml}
@@ -2316,9 +2363,7 @@
               }
             }
 
-            const htmlFiles = allZipKeys
-              .filter((f) => !zip.files[f].dir && /\.(xhtml|html|htm)$/i.test(f) && !/nav|toc/i.test(f))
-              .sort();
+            const htmlFiles = await getOrderedEpubHtmlFiles(zip);
 
             const blocks = [];
             for (let fileIdx = 0; fileIdx < htmlFiles.length; fileIdx++) {
@@ -2326,7 +2371,20 @@
               const rawHtml = await zip.files[path].async("string");
               const docXml = new DOMParser().parseFromString(rawHtml, "text/html");
               const h1El = docXml.querySelector("h1, h2, h3");
-              const sectionTitle = h1El ? h1El.textContent.replace(/\s+/g, " ").trim() : `Sección ${fileIdx + 1}`;
+              let sectionTitle = h1El ? h1El.textContent.replace(/\s+/g, " ").trim() : `Sección ${fileIdx + 1}`;
+
+              const candidateTexts = Array.from(docXml.querySelectorAll("h1, h2, h3, h4, p"))
+                .map((n) => (n.textContent || "").replace(/\s+/g, " ").trim())
+                .filter(Boolean);
+
+              for (const cand of candidateTexts.slice(0, 6)) {
+                const bibleHdr = detectBibleHeaderLine(cand);
+                if (bibleHdr) {
+                  sectionTitle = bibleHdr;
+                  break;
+                }
+              }
+
               const firstImgEl = docXml.querySelector("img");
               let thumbData = "";
               if (firstImgEl) {
