@@ -382,14 +382,70 @@
       background: #fcfbf9;
     }
 
+    .pdf-page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pdf-canvas-wrap {
+      position: relative;
+      width: 100%;
+      margin-top: 8px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+
     .pdf-page-img {
       width: 100%;
       height: auto;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      cursor: zoom-in;
       display: block;
-      margin-top: 8px;
+      user-select: none;
+    }
+
+    .pdf-mark-band {
+      position: absolute;
+      left: 4%;
+      right: 4%;
+      height: 7%;
+      opacity: 0.55;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(12, 17, 24, 0.94);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px;
+      gap: 12px;
+    }
+
+    .lightbox-scroll {
+      width: 100%;
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .lightbox img {
+      max-width: none;
+      width: 100%;
+      height: auto;
+      border-radius: 10px;
+      background: #fff;
+      transition: width 0.15s ease;
     }
 
     .hl-yellow { background: var(--hl-yellow); border-radius: 3px; padding: 1px 2px; }
@@ -475,26 +531,6 @@
       font-size: 0.83rem;
       color: var(--ink);
       margin-top: 6px;
-    }
-
-    .lightbox {
-      position: fixed;
-      inset: 0;
-      z-index: 50;
-      background: rgba(12, 17, 24, 0.92);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      gap: 12px;
-    }
-
-    .lightbox img {
-      max-width: 100%;
-      max-height: 82vh;
-      border-radius: 10px;
-      background: #fff;
     }
 
     .bottom-nav {
@@ -739,7 +775,15 @@
   </main>
 
   <div id="imageLightbox" class="lightbox hidden" onclick="closeLightbox()">
-    <img id="lightboxImg" src="" alt="Imagen ampliada" onclick="event.stopPropagation()" />
+    <div class="btn-row" style="margin-top:0;" onclick="event.stopPropagation()">
+      <button type="button" class="btn btn-light btn-sm" onclick="adjustLightboxZoom(-25)">Zoom -</button>
+      <span id="lightboxZoomLabel" class="badge-pill">100%</span>
+      <button type="button" class="btn btn-light btn-sm" onclick="adjustLightboxZoom(25)">Zoom +</button>
+      <button type="button" class="btn btn-light btn-sm" onclick="resetLightboxZoom()">100%</button>
+    </div>
+    <div class="lightbox-scroll" onclick="event.stopPropagation()">
+      <img id="lightboxImg" src="" alt="Imagen ampliada" />
+    </div>
     <button type="button" class="btn btn-light" onclick="closeLightbox()">Cerrar imagen</button>
   </div>
 
@@ -780,6 +824,13 @@
 
     const REF_REGEX_SOURCE = "\\b(?:1|2|3)?\\s?(?:Gén\\.?|Éx\\.?|Lev\\.?|Núm\\.?|Deut\\.?|Jos\\.?|Juec\\.?|Rut|Sam\\.?|Rey\\.?|Reyes|Crón\\.?|Esd\\.?|Neh\\.?|Est\\.?|Job|Sal\\.?|Salmo\\.?|Salmos\\.?|Prov\\.?|Ecl\\.?|Cant\\.?|Is\\.?|Jer\\.?|Lam\\.?|Ezeq\\.?|Dan\\.?|Os\\.?|Joel|Amós|Abd\\.?|Jon\\.?|Miq\\.?|Nah\\.?|Hab\\.?|Sof\\.?|Hag\\.?|Zac\\.?|Mal\\.?|Mat\\.?|Mar\\.?|Luc\\.?|Juan|Hech\\.?|Rom\\.?|Romanos|Cor\\.?|Gál\\.?|Ef\\.?|Filip\\.?|Col\\.?|Tes\\.?|Tim\\.?|Tito|Filem\\.?|Heb\\.?|Sant\\.?|Ped\\.?|Jud\\.?|Apoc\\.?)\\s*\\d+:\\d+(?:[-–,]\\s*\\d+)*";
 
+    const COLOR_HEX = {
+      "hl-yellow": "#fff199",
+      "hl-green": "#c9f2c7",
+      "hl-blue": "#cde7ff",
+      "hl-pink": "#ffd4e5"
+    };
+
     const defaultState = {
       activeDocId: "doc-welcome",
       highlightColor: "hl-yellow",
@@ -815,6 +866,7 @@
     let activeTappedRef = "";
     let readerViewMode = "index";
     let selectedArticleStartIdx = null;
+    let lightboxZoom = 100;
 
     function normalizeRefDigits(ref) {
       return String(ref || "")
@@ -1273,15 +1325,69 @@
       renderStudy();
     }
 
+    function applyLightboxZoomStyle() {
+      const img = document.getElementById("lightboxImg");
+      const label = document.getElementById("lightboxZoomLabel");
+      if (img) img.style.width = `${lightboxZoom}%`;
+      if (label) label.textContent = `${lightboxZoom}%`;
+    }
+
+    function adjustLightboxZoom(delta) {
+      lightboxZoom = Math.max(100, Math.min(300, lightboxZoom + delta));
+      applyLightboxZoomStyle();
+    }
+
+    function resetLightboxZoom() {
+      lightboxZoom = 100;
+      applyLightboxZoomStyle();
+    }
+
     function openLightbox(src) {
       if (!src) return;
+      lightboxZoom = 100;
       document.getElementById("lightboxImg").src = src;
+      applyLightboxZoomStyle();
       document.getElementById("imageLightbox").classList.remove("hidden");
     }
 
     function closeLightbox() {
       document.getElementById("imageLightbox").classList.add("hidden");
       document.getElementById("lightboxImg").src = "";
+      lightboxZoom = 100;
+    }
+
+    function addPdfHighlightBand(pageIndex) {
+      const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
+      if (!doc || doc.type !== "pdf") return;
+      doc.highlights = doc.highlights || {};
+      const entry = doc.highlights[pageIndex] || { full: "", spans: [], pdfMarks: [] };
+      const marks = Array.isArray(entry.pdfMarks) ? entry.pdfMarks : [];
+      const nextTop = Math.min(86, 12 + marks.length * 11);
+      marks.push({
+        id: "pm-" + Date.now() + "-" + marks.length,
+        topPct: nextTop,
+        color: state.highlightColor || "hl-yellow"
+      });
+      entry.pdfMarks = marks;
+      doc.highlights[pageIndex] = entry;
+      saveState();
+      renderStudy();
+    }
+
+    function removePdfHighlightBand(pageIndex, markId) {
+      const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
+      if (!doc || !doc.highlights?.[pageIndex]?.pdfMarks) return;
+      doc.highlights[pageIndex].pdfMarks = doc.highlights[pageIndex].pdfMarks.filter((m) => m.id !== markId);
+      saveState();
+      renderStudy();
+    }
+
+    function clearPdfPageMarks(pageIndex) {
+      const doc = state.docs.find((d) => d.id === state.activeDocId) || state.docs[0];
+      if (!doc || !doc.highlights?.[pageIndex]) return;
+      delete doc.highlights[pageIndex].pdfMarks;
+      saveState();
+      renderStudy();
     }
 
     function getTextOffsetInContainer(container, targetNode, targetOffset) {
@@ -1520,7 +1626,7 @@
         document.getElementById("studyDocTitle").textContent = doc.title || "Documento";
         document.getElementById("studyDocMeta").textContent =
           doc.type === "pdf"
-            ? "PDF · Toca una página para ampliarla"
+            ? "PDF · Usa Ampliar + Zoom para acercar, o Marcar zona para subrayar la página"
             : sections.length > 1 && readerViewMode === "index"
               ? "Elige un artículo para entrar directo"
               : "Toca una cita bíblica para verla al instante, o selecciona/toca un párrafo para subrayar o anotar";
@@ -1578,14 +1684,44 @@
             const card = document.createElement("div");
             card.className = "pdf-page-card";
             card.dataset.blockIndex = idx;
-            card.innerHTML = `<strong>Página ${pg.pageNum || idx + 1}</strong>`;
+
+            const headerDiv = document.createElement("div");
+            headerDiv.className = "pdf-page-header";
+            headerDiv.innerHTML = `
+              <strong>Página ${pg.pageNum || idx + 1}</strong>
+              <div class="btn-row" style="margin-top:0;">
+                ${pg.imageDataUrl ? `<button type="button" class="btn btn-sm" onclick="openLightbox('${pg.imageDataUrl}')">Zoom / Ampliar</button>` : ""}
+                <button type="button" class="btn btn-primary btn-sm" onclick="addPdfHighlightBand(${idx})">Subrayar zona</button>
+                <button type="button" class="btn btn-sm" onclick="clearPdfPageMarks(${idx})">Limpiar página</button>
+              </div>
+            `;
+            card.appendChild(headerDiv);
+
             if (pg.imageDataUrl) {
+              const wrap = document.createElement("div");
+              wrap.className = "pdf-canvas-wrap";
+
               const img = document.createElement("img");
               img.src = pg.imageDataUrl;
               img.alt = `Página ${pg.pageNum || idx + 1}`;
               img.className = "pdf-page-img";
-              img.onclick = () => openLightbox(pg.imageDataUrl);
-              card.appendChild(img);
+              wrap.appendChild(img);
+
+              const marks = Array.isArray(doc.highlights?.[idx]?.pdfMarks) ? doc.highlights[idx].pdfMarks : [];
+              marks.forEach((m) => {
+                const band = document.createElement("div");
+                band.className = "pdf-mark-band";
+                band.title = "Toca para quitar este subrayado";
+                band.style.top = `${m.topPct}%`;
+                band.style.backgroundColor = COLOR_HEX[m.color] || COLOR_HEX["hl-yellow"];
+                band.onclick = (ev) => {
+                  ev.stopPropagation();
+                  removePdfHighlightBand(idx, m.id);
+                };
+                wrap.appendChild(band);
+              });
+
+              card.appendChild(wrap);
             }
             reader.appendChild(card);
           });
